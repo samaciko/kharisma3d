@@ -1,0 +1,18 @@
+{
+  "name": "muktamar-3d-studio",
+  "private": true,
+  "version": "0.3.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.19.3",
+    "three": "^0.181.1"
+  },
+  "devDependencies": {
+    "vite": "^7.1.7"
+  }
+}
