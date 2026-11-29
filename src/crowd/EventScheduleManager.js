@@ -160,12 +160,36 @@ export class EventScheduleManager {
       for (const record of crowd.characters.list) {
         if (!record.visible || record.seating?.status === 'seated') continue;
         record.navigationMode = 'astar';
-        record.agent.setDestination(waypoint.position, 'follow-flow');
+        record.agent.setDestination(waypoint.position, 'follow-flow', { waypointId: waypoint.id });
         count += 1;
       }
       return { ok: true, reason: `${count} karakter menuju ${waypoint.name}` };
     }
     return { ok: false, reason: 'Aksi jadwal tidak dikenal.' };
+  }
+
+  handleWaypointRemoved(id) {
+    let changed = false;
+    for (const item of this.items) {
+      if (item.action === 'go-waypoint' && item.targetId === id) {
+        item.targetId = '';
+        if (item.status === 'pending') item.lastResult = 'Waypoint tujuan telah dihapus.';
+        changed = true;
+      }
+    }
+    if (changed) this.onChange?.('schedule-waypoint-removed');
+  }
+
+  handleSeatingRemoved(areaId) {
+    let changed = false;
+    for (const item of this.items) {
+      if (item.action === 'seat-all' && item.targetId === areaId) {
+        item.targetId = '';
+        if (item.status === 'pending') item.lastResult = 'Area tempat duduk tujuan telah dihapus.';
+        changed = true;
+      }
+    }
+    if (changed) this.onChange?.('schedule-seating-removed');
   }
 
   serialize() {

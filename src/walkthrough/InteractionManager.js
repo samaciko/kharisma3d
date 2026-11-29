@@ -73,8 +73,42 @@ export class InteractionManager {
     return this.sceneManager.modelRoots.includes(object);
   }
 
+  isTargetValid(object) {
+    if (!object) return false;
+    const record = this.getCrowdRecord(object);
+    if (record) {
+      const characters = this.sceneManager.crowdSimulation?.characters;
+      return Boolean(characters?.records.has(record.id) && record.visible && record.root?.parent && isVisible(record.root));
+    }
+    if (!object.isObject3D) return false;
+    let current = object;
+    let attached = false;
+    while (current) {
+      if (this.isModelRoot(current) || current === this.sceneManager.scene) {
+        attached = true;
+        break;
+      }
+      current = current.parent;
+    }
+    return attached && isVisible(object);
+  }
+
+  handleCrowdTargetRemoved(characterId) {
+    if (!this.target) return false;
+    const record = this.getCrowdRecord(this.target);
+    if (record?.id === characterId || !this.isTargetValid(this.target)) {
+      this.clear();
+      return true;
+    }
+    return false;
+  }
+
   interact() {
     if (!this.target || !this.controller.active || this.controller.suspended) return;
+    if (!this.isTargetValid(this.target)) {
+      this.clear();
+      return;
+    }
     const record = this.getCrowdRecord(this.target);
     this.callbacks.onInteract?.(this.target, this.describe(this.target), this.distance, record);
   }
@@ -85,6 +119,7 @@ export class InteractionManager {
   }
 
   describe(object) {
+    if (!this.isTargetValid(object)) return 'Objek tidak lagi tersedia dalam scene.';
     const record = this.getCrowdRecord(object);
     if (record) return this.describeCharacter(record);
     if (object.userData.walkthroughInfo) return object.userData.walkthroughInfo;

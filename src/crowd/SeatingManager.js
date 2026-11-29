@@ -26,6 +26,26 @@ function vectorFrom(value, fallback = [0, 0, 0]) {
   ));
 }
 
+function deterministicId(prefix, label, position, seenIds) {
+  const slug = String(label || prefix)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 28) || prefix;
+  const x = Math.round((Number(position?.x) || 0) * 100);
+  const y = Math.round((Number(position?.y) || 0) * 100);
+  const z = Math.round((Number(position?.z) || 0) * 100);
+  const base = `${prefix}-${slug}-${x}_${y}_${z}`;
+  let candidate = base;
+  let suffix = 2;
+  while (seenIds.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  seenIds.add(candidate);
+  return candidate;
+}
+
 export class SeatingManager {
   constructor(sceneManager, { onChange, onNotice } = {}) {
     this.sceneManager = sceneManager;
@@ -115,6 +135,7 @@ export class SeatingManager {
     }
 
     const areaMap = new Map();
+    const seenChairIds = new Set();
     for (const chair of found.values()) {
       const leader = /(pimpinan|leader|vip)/i.test(chair.sourceName);
       const areaId = leader ? 'seating-leader' : 'seating-chairs';
@@ -161,8 +182,14 @@ export class SeatingManager {
         position.clone().add(new THREE.Vector3(sideDistance, 0, 0)),
         position.clone().add(new THREE.Vector3(-sideDistance, 0, 0))
       ];
+      const host = chair.group || chair.object;
+      const existingId = host?.userData?.crowdChairId;
+      const chairId = existingId && !seenChairIds.has(existingId)
+        ? (seenChairIds.add(existingId), existingId)
+        : deterministicId('chair', chair.sourceName, position, seenChairIds);
+      if (host) host.userData.crowdChairId = chairId;
       this.chairs.push({
-        id: createId('chair'),
+        id: chairId,
         areaId,
         type: 'chair',
         name: chair.sourceName,
@@ -191,6 +218,7 @@ export class SeatingManager {
   }
 
   detectCarpets() {
+    const seenCarpetIds = new Set(this.areas.map((area) => area.id));
     for (const root of this.sceneManager.modelRoots) {
       root.traverse((object) => {
         if (!object.isMesh || !object.geometry || !CARPET_NAME.test(object.name)) return;
@@ -201,8 +229,13 @@ export class SeatingManager {
         const size = box.getSize(new THREE.Vector3());
         if (size.x < 0.5 || size.z < 0.5) return;
         const center = box.getCenter(new THREE.Vector3());
+        const existingId = object.userData?.crowdCarpetId;
+        const carpetId = existingId && !seenCarpetIds.has(existingId)
+          ? (seenCarpetIds.add(existingId), existingId)
+          : deterministicId('area-model', object.name, center, seenCarpetIds);
+        object.userData.crowdCarpetId = carpetId;
         this.areas.push({
-          id: createId('area'),
+          id: carpetId,
           name: object.name,
           type: 'carpet',
           source: 'model',
@@ -292,6 +325,7 @@ export class SeatingManager {
     const area = this.areas.find((item) => item.id === id);
     if (!area || area.type === 'chairs') return false;
     this.sceneManager.crowdSimulation?.eventFlow?.handleSeatingRemoved(id);
+    this.sceneManager.crowdSimulation?.schedule?.handleSeatingRemoved?.(id);
     this.areas = this.areas.filter((item) => item.id !== id);
     this.generatePoints();
     this.onChange?.('seating');
@@ -388,6 +422,7 @@ export class SeatingManager {
   }
 
   seatRecord(record, point) {
+    delete record.seatingRecovery;
     record.root.position.copy(point.position);
     record.position.copy(point.position);
     record.destination.copy(point.position);
@@ -413,9 +448,44 @@ export class SeatingManager {
       if (point.occupiedBy === record.id) point.occupiedBy = null;
     }
     this.assignments.delete(record.id);
+    const wasSeated = seating.status === 'seated';
+    const pathfinder = this.sceneManager.crowdSimulation?.navigation?.pathfinder;
+    const savedApproach = Array.isArray(seating.approach)
+      && seating.approach.length >= 3
+      && seating.approach.every((value) => Number.isFinite(Number(value)))
+      ? new THREE.Vector3().fromArray(seating.approach)
+      : null;
     delete record.seating;
+    record.targetWaypointId = '';
+    record.routeWaypointIds = [];
+    record.seatingRecovery = { status: 'seat_lost', reason };
+
+    if (wasSeated) {
+      record.animator.play('idle');
+      const walkableApproach = savedApproach && pathfinder?.blocked.length
+        ? (pathfinder.isWalkableIndex(pathfinder.worldToCell(savedApproach)) ? savedApproach : null)
+        : savedApproach;
+      const fallbackPos = walkableApproach
+        || (pathfinder?.blocked.length ? pathfinder.nearestWalkable(record.root.position) : null)
+        || ([record.lastSafePosition?.x, record.lastSafePosition?.y, record.lastSafePosition?.z].every(Number.isFinite)
+          ? record.lastSafePosition
+          : null);
+      if (fallbackPos && [fallbackPos.x, fallbackPos.y, fallbackPos.z].every(Number.isFinite)) {
+        record.root.position.copy(fallbackPos);
+        record.position.copy(fallbackPos);
+        record.destination.copy(fallbackPos);
+        record.lastSafePosition?.copy(fallbackPos);
+        record.agent.destination.copy(fallbackPos);
+      }
+      this.sceneManager.crowdSimulation?.characters?.applyTransform(record);
+    } else if ([record.root.position.x, record.root.position.y, record.root.position.z].every(Number.isFinite)) {
+      record.destination.copy(record.root.position);
+      record.agent.destination.copy(record.root.position);
+    }
+
     record.agent.setBehavior('idle');
-    record.navigation = { ...record.navigation, status: 'idle', reason };
+    record.navigation = { status: 'seat_invalid', reason, version: record.navigation?.version || 0, points: 0 };
+    this.sceneManager.crowdSimulation?.navigation?.updatePathVisual(record.id, []);
     const state = record.eventFlow;
     const flow = this.sceneManager.crowdSimulation?.eventFlow?.flows.find((entry) => entry.id === state?.flowId);
     if (state?.status === 'active' && flow) this.sceneManager.crowdSimulation.eventFlow.failRecord(record, flow, reason);
@@ -426,9 +496,16 @@ export class SeatingManager {
     const point = this.points.find((item) => item.id === snapshot.pointId);
     const area = this.areas.find((item) => item.id === snapshot.areaId);
     if (!point || !area?.enabled || (point.occupiedBy && point.occupiedBy !== record.id)) {
+      record.seating = {
+        pointId: String(snapshot.pointId || ''),
+        areaId: String(snapshot.areaId || ''),
+        approach: Array.isArray(snapshot.approach) ? [...snapshot.approach] : null,
+        status: snapshot.status === 'seated' ? 'seated' : 'approaching'
+      };
       this.invalidateSeat(record, 'Tempat duduk tersimpan tidak tersedia setelah proyek dibuka.');
       return false;
     }
+    delete record.seatingRecovery;
     point.occupiedBy = record.id;
     this.assignments.set(record.id, point.id);
     record.seating = {
@@ -491,6 +568,7 @@ export class SeatingManager {
       this.onNotice?.('Tempat duduk tidak tersedia', 'Tidak ada titik duduk kosong yang dapat dijangkau dari posisi karakter.', 'warning');
       return null;
     }
+    delete record.seatingRecovery;
     selected.occupiedBy = record.id;
     this.assignments.set(record.id, selected.id);
     record.seating = {
@@ -585,6 +663,7 @@ export class SeatingManager {
       }
     }
     delete record.seating;
+    delete record.seatingRecovery;
     this.refreshVisuals();
     if (!silent) this.onChange?.('seating');
     return true;
@@ -670,11 +749,19 @@ export class SeatingManager {
   load(items = []) {
     this.releaseAll({ silent: true });
     this.areas = this.areas.filter((area) => area.source !== 'manual');
+    if (!this.chairs.length && this.sceneManager.modelRoots.length) {
+      this.detectChairs();
+      this.detectCarpets();
+    }
+    const seenIds = new Set(this.areas.map((area) => area.id));
     for (const input of Array.isArray(items) ? items.slice(0, 64) : []) {
       if (!input || typeof input !== 'object' || !input.id) continue;
+      const id = String(input.id);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
       const center = new THREE.Vector3().fromArray(vectorFrom(input.center));
       const area = {
-        id: String(input.id),
+        id,
         name: String(input.name || 'Area karpet').slice(0, 80),
         type: 'carpet',
         source: 'manual',

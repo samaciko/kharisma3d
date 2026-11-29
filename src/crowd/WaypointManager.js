@@ -104,7 +104,10 @@ export class WaypointManager {
   }
 
   findPath(start, goal, speed, pathfinder) {
-    if (!this.records.size) return { ok: false, reason: 'Belum ada waypoint.', points: [] };
+    if (!start || !goal || ![start.x, start.y, start.z, goal.x, goal.y, goal.z].every(Number.isFinite)) {
+      return { ok: false, reason: 'Koordinat asal atau tujuan tidak valid.', points: [], waypointIds: [] };
+    }
+    if (!this.records.size) return { ok: false, reason: 'Belum ada waypoint.', points: [], waypointIds: [] };
     const nodes = new Map();
     const startId = '__start__';
     const goalId = '__goal__';
@@ -157,6 +160,7 @@ export class WaypointManager {
           parent = parents.get(parent);
         }
         ids.reverse();
+        const waypointIds = ids.filter((id) => id !== startId && id !== goalId);
         const points = [];
         for (const id of ids) {
           const point = nodes.get(id).position.clone();
@@ -164,7 +168,7 @@ export class WaypointManager {
         }
         points[0].copy(start);
         points[points.length - 1].copy(goal);
-        return { ok: true, points, expanded };
+        return { ok: true, points, waypointIds, expanded };
       }
       for (const edge of nodes.get(current).edges) {
         if (closed.has(edge.to) || !nodes.has(edge.to)) continue;
@@ -176,7 +180,7 @@ export class WaypointManager {
         open.add(edge.to);
       }
     }
-    return { ok: false, reason: 'Waypoint tidak membentuk jalur terarah menuju tujuan.', points: [], expanded };
+    return { ok: false, reason: 'Waypoint tidak membentuk jalur terarah menuju tujuan.', points: [], waypointIds: [], expanded };
   }
 
   refresh() {

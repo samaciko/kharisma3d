@@ -103,6 +103,7 @@ export class VirtualCameraManager {
     this.redoStack = [];
     this.refreshHelpers();
     if (restoreCrowd) this.sceneManager.crowdSimulation?.restore(normalized.crowd);
+    this.reconcileFollowTargets({ reason: 'Target crowd tersimpan tidak tersedia saat proyek dibuka.', notify: false });
     if (notify) this.notify('restore');
   }
 
@@ -122,7 +123,7 @@ export class VirtualCameraManager {
     camera.userData.locked = normalized.locked;
     this.sceneManager.scene.add(camera);
 
-    const record = { id: normalized.id, camera, config: normalized, followState: null };
+    const record = { id: normalized.id, camera, config: normalized, followState: null, followStatus: null };
     this.records.set(record.id, record);
     this.helpers.create(record);
     if (!this.selectedId) this.selectedId = record.id;
@@ -309,6 +310,9 @@ export class VirtualCameraManager {
     record.config = normalizeCamera({ ...merged, id: record.id });
     if ('followTarget' in updates || 'followCharacterKey' in updates || 'followCharacterId' in updates) {
       record.followState = null;
+      if (updates.followTarget && (updates.followCharacterId || updates.followCharacterKey)) {
+        record.followStatus = null;
+      }
     }
     this.applyCameraConfig(record);
     this.refreshHelpers();
@@ -366,14 +370,100 @@ export class VirtualCameraManager {
   resolveCrowdTarget(config) {
     const characters = this.sceneManager.crowdSimulation?.characters;
     if (!characters) return null;
-    return characters.list.find((record) => record.visible && this.getCrowdTargetKey(record) === config.followCharacterKey)
-      || (config.followCharacterId ? characters.records.get(config.followCharacterId) : null)
-      || null;
+    if (config.followCharacterKey) {
+      const byKey = characters.list.find((record) => record.visible && this.getCrowdTargetKey(record) === config.followCharacterKey);
+      if (byKey) return byKey;
+    }
+    if (config.followCharacterId) {
+      const byId = characters.records.get(config.followCharacterId);
+      if (byId?.visible) return byId;
+    }
+    return null;
+  }
+
+  recoverFollowTarget(record, reason = 'Target crowd tidak tersedia.', { notify = true } = {}) {
+    if (!record) return false;
+    const hadFollow = Boolean(record.config.followTarget || record.config.followCharacterId || record.config.followCharacterKey);
+    if (!hadFollow) return false;
+    const pos = record.camera.position;
+    const quat = record.camera.quaternion;
+    if ([pos.x, pos.y, pos.z].every(Number.isFinite)) {
+      record.config.position = pos.toArray();
+    }
+    if ([quat.x, quat.y, quat.z, quat.w].every(Number.isFinite)) {
+      record.config.quaternion = quat.toArray();
+    }
+    record.followState = null;
+    record.config.followTarget = false;
+    record.config.followCharacterId = '';
+    record.config.followCharacterKey = '';
+    record.config.targetMode = 'none';
+    record.followStatus = { available: false, reason };
+    this.applyCameraConfig(record);
+    this.refreshHelpers();
+    if (notify) this.notify('follow-target-unavailable');
+    return true;
+  }
+
+  handleCrowdTargetRemoved(characterId) {
+    let changed = false;
+    for (const record of this.records.values()) {
+      const matchesId = record.config.followCharacterId === characterId;
+      const keyLost = (record.config.followTarget || record.config.followCharacterKey) && !this.resolveCrowdTarget(record.config);
+      if (matchesId || keyLost) {
+        if (this.recoverFollowTarget(record, 'Target tidak tersedia karena karakter target telah dihapus.', { notify: false })) {
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.queueSave();
+      this.notify('follow-target-removed');
+    }
+    return changed;
+  }
+
+  handleCrowdTargetHidden(characterId) {
+    let changed = false;
+    for (const record of this.records.values()) {
+      const matchesId = record.config.followCharacterId === characterId;
+      const keyHidden = (record.config.followTarget || record.config.followCharacterKey) && !this.resolveCrowdTarget(record.config);
+      if (matchesId || keyHidden) {
+        if (this.recoverFollowTarget(record, 'Target tidak tersedia karena karakter target disembunyikan.', { notify: false })) {
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.queueSave();
+      this.notify('follow-target-hidden');
+    }
+    return changed;
+  }
+
+  reconcileFollowTargets({ reason = 'Target tidak tersedia.', notify = true } = {}) {
+    let changed = false;
+    for (const record of this.records.values()) {
+      if (record.config.followTarget || record.config.followCharacterId || record.config.followCharacterKey) {
+        const target = this.resolveCrowdTarget(record.config);
+        if (!target) {
+          if (this.recoverFollowTarget(record, reason, { notify: false })) changed = true;
+        } else {
+          record.followStatus = null;
+        }
+      }
+    }
+    if (changed && notify) this.notify('follow-target-reconcile');
+    return changed;
   }
 
   updateFollow(record, delta) {
     const target = this.resolveCrowdTarget(record.config);
-    if (!target) return false;
+    if (!target) {
+      this.recoverFollowTarget(record, 'Target tidak tersedia.', { notify: true });
+      return false;
+    }
+    record.followStatus = null;
     target.root.updateWorldMatrix(true, false);
     const targetPosition = target.root.getWorldPosition(this.followTargetPosition);
     const focus = this.followFocus.copy(targetPosition);

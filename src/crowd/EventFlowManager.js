@@ -268,7 +268,7 @@ export class EventFlowManager {
   update(delta) {
     const flow = this.activeFlow;
     if (!flow || flow.status !== 'running' || delta <= 0) return;
-    flow.elapsed += delta;
+    flow.elapsed = Math.round((flow.elapsed + delta) * 1e6) / 1e6;
     while (flow.spawned < flow.count) {
       const due = flow.startTime + flow.spawned * flow.interval;
       if (flow.elapsed + 0.0001 < due) break;
@@ -318,9 +318,12 @@ export class EventFlowManager {
     }
     let record;
     try {
+      const deterministicCharId = `flow-${flow.id}-${flow.spawned + 1}`;
+      const id = characters.records.has(deterministicCharId) ? undefined : deterministicCharId;
       const asset = this.crowd.characterLoader.assets.find((entry) => entry.status === 'ready');
       record = asset
         ? characters.addAsset(asset, {
+          id,
           name: `${flow.name} ${flow.spawned + 1}`,
           role: flow.role,
           position: position.toArray(),
@@ -329,6 +332,7 @@ export class EventFlowManager {
           runtime: true
         })
         : characters.createPlaceholder(flow.role, {
+          id,
           name: `${flow.name} ${flow.spawned + 1}`,
           position: position.toArray(),
           walkingSpeed: flow.speed,
@@ -383,7 +387,7 @@ export class EventFlowManager {
     }
     record.walkingSpeed = flow.speed;
     record.navigationMode = 'astar';
-    record.agent.setDestination(waypoint.position, 'follow-flow');
+    record.agent.setDestination(waypoint.position, 'follow-flow', { waypointId: waypoint.id });
     return true;
   }
 
@@ -448,6 +452,9 @@ export class EventFlowManager {
       if (referenced && ['running', 'paused'].includes(flow.status)) {
         this.invalidateFlow(flow, 'Waypoint yang digunakan alur sudah dihapus.');
       }
+      if (flow.startWaypointId === id) flow.startWaypointId = '';
+      flow.routeWaypointIds = flow.routeWaypointIds.filter((entry) => entry !== id);
+      if (flow.destinationType === 'waypoint' && flow.destinationId === id) flow.destinationId = '';
     }
   }
 
@@ -464,8 +471,11 @@ export class EventFlowManager {
 
   handleSeatingRemoved(areaId) {
     for (const flow of this.flows) {
-      if (flow.destinationType === 'seating' && flow.destinationId === areaId && ['running', 'paused'].includes(flow.status)) {
-        this.invalidateFlow(flow, 'Area tempat duduk tujuan alur sudah dihapus atau dinonaktifkan.');
+      if (flow.destinationType === 'seating' && flow.destinationId === areaId) {
+        if (['running', 'paused'].includes(flow.status)) {
+          this.invalidateFlow(flow, 'Area tempat duduk tujuan alur sudah dihapus atau dinonaktifkan.');
+        }
+        flow.destinationId = '';
       }
     }
   }

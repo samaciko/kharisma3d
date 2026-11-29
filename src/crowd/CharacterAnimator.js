@@ -122,7 +122,12 @@ export class CharacterAnimator {
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.mixer.uncacheRoot(this.model);
+      this.mixer = null;
     }
+    this.actions.clear();
+    this.clips = [];
+    this.currentClip = null;
+    this.currentKind = null;
     this.model.traverse((object) => object.skeleton?.dispose());
   }
 }

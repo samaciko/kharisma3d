@@ -140,6 +140,8 @@ export class CharacterManager {
       behavior: String(options.behavior || 'idle'),
       destination: new THREE.Vector3().fromArray(vectorFrom(options.destination, vectorFrom(options.position))),
       lastSafePosition: new THREE.Vector3().fromArray(vectorFrom(options.position)),
+      targetWaypointId: String(options.targetWaypointId || ''),
+      routeWaypointIds: Array.isArray(options.routeWaypointIds) ? [...options.routeWaypointIds] : [],
       navigation: { status: 'idle', reason: '', version: -1, points: 0 },
       animator: new CharacterAnimator(model, animations)
     };
@@ -207,13 +209,16 @@ export class CharacterManager {
   remove(id = this.selectedId) {
     const record = this.records.get(id);
     if (!record) return false;
+    this.sceneManager.crowdSimulation?.seating?.release(record, { silent: true });
     record.animator.dispose();
+    record.root.clear();
     record.root.removeFromParent();
     this.sceneManager.crowdSimulation?.navigation?.updatePathVisual(record.id, []);
     this.loader.release(this.loader.get(record.assetId));
     this.records.delete(id);
     this.sceneManager.crowdSimulation?.eventFlow?.forget(id);
-    this.sceneManager.crowdSimulation?.seating?.release(record, { silent: true });
+    this.sceneManager.cameraStudio?.cameraManager?.handleCrowdTargetRemoved?.(id);
+    this.sceneManager.walkthroughManager?.interactionManager?.handleCrowdTargetRemoved?.(id);
     if (this.selectedId === id) this.selectedId = this.list[0]?.id || null;
     this.notify('remove');
     return true;
@@ -262,7 +267,12 @@ export class CharacterManager {
     if (Array.isArray(updates.destination)) {
       record.agent.setDestination(vectorFrom(updates.destination, record.destination.toArray()), updates.behavior || record.behavior);
     }
-    if ('visible' in updates) record.visible = updates.visible !== false;
+    if ('visible' in updates) {
+      record.visible = updates.visible !== false;
+      if (!record.visible) {
+        this.sceneManager.cameraStudio?.cameraManager?.handleCrowdTargetHidden?.(id);
+      }
+    }
     if ('walkingSpeed' in updates) record.walkingSpeed = clamp(updates.walkingSpeed, record.walkingSpeed, 0.1, 8);
     if (['direct', 'astar', 'manual'].includes(updates.navigationMode)) {
       record.navigationMode = updates.navigationMode;

@@ -3,7 +3,7 @@ import { formatSimulationClock } from './EventScheduleManager.js';
 
 const SPEEDS = [1, 2, 5, 10, 30];
 const STEP = 0.05;
-const REPLAY_STEP = 0.25;
+const REPLAY_STEP = STEP;
 
 function finite(value, fallback, min, max) {
   const number = Number(value);
@@ -26,6 +26,7 @@ export class TimelineManager {
     this.replaying = false;
     this.needsReplay = false;
     this.baseline = null;
+    this.baselineSelectedId = null;
     this.replayToken = 0;
   }
 
@@ -42,6 +43,7 @@ export class TimelineManager {
   }
 
   captureBaseline() {
+    this.baselineSelectedId = this.crowd.characters.selectedId;
     this.baseline = this.crowd.characters.list.map((record) => ({
       id: record.id,
       name: record.name,
@@ -49,6 +51,7 @@ export class TimelineManager {
       assetId: record.assetId,
       assetName: record.assetName,
       placeholder: record.placeholder,
+      missingAsset: record.missingAsset,
       sourceHeight: record.sourceHeight,
       height: record.height,
       scale: record.scale,
@@ -60,6 +63,8 @@ export class TimelineManager {
       walkingSpeed: record.walkingSpeed,
       navigationMode: record.navigationMode,
       behavior: record.behavior,
+      targetWaypointId: record.targetWaypointId || '',
+      routeWaypointIds: Array.isArray(record.routeWaypointIds) ? [...record.routeWaypointIds] : [],
       animation: record.animator.currentClip || 'idle',
       seating: record.seating ? {
         pointId: record.seating.pointId,
@@ -74,12 +79,16 @@ export class TimelineManager {
   restoreBaseline() {
     const characters = this.crowd.characters;
     characters.clear();
+    const waypoints = this.crowd.navigation?.waypoints?.records || new Map();
     for (const snapshot of this.baseline || []) {
       const asset = snapshot.assetId ? this.crowd.characterLoader.get(snapshot.assetId) : null;
       const options = {
         id: snapshot.id,
         name: snapshot.name,
         role: snapshot.role,
+        assetId: String(snapshot.assetId || ''),
+        assetName: String(snapshot.assetName || ''),
+        sourceHeight: snapshot.sourceHeight,
         position: snapshot.position,
         destination: snapshot.destination,
         height: snapshot.height,
@@ -92,19 +101,51 @@ export class TimelineManager {
         behavior: snapshot.behavior,
         animation: snapshot.animation
       };
-      const record = asset
+      const record = asset?.status === 'ready'
         ? characters.addAsset(asset, options)
-        : characters.createPlaceholder(snapshot.role, options);
-      record.agent.setBehavior(snapshot.behavior || 'idle');
+        : characters.createPlaceholder(snapshot.role, {
+          ...options,
+          placeholder: true,
+          missingAsset: Boolean(snapshot.assetId)
+        });
+      const validTargetWp = snapshot.targetWaypointId && waypoints.has(snapshot.targetWaypointId)
+        ? snapshot.targetWaypointId
+        : '';
+      const validRouteWps = Array.isArray(snapshot.routeWaypointIds)
+        ? snapshot.routeWaypointIds.filter((id) => waypoints.has(id))
+        : [];
+      if (snapshot.behavior && snapshot.behavior !== 'idle') {
+        record.agent.setDestination(snapshot.destination, snapshot.behavior, {
+          waypointId: validTargetWp,
+          routeWaypointIds: validRouteWps
+        });
+      } else {
+        record.agent.setBehavior('idle');
+      }
       if (snapshot.seating) this.restoreSeating(record, snapshot.seating);
       characters.applyTransform(record);
     }
-    if (this.baseline?.length) this.crowd.characters.select(this.baseline[0].id);
+    if (this.baselineSelectedId && characters.records.has(this.baselineSelectedId)) {
+      characters.select(this.baselineSelectedId);
+    } else if (this.baseline?.length && characters.records.has(this.baseline[0].id)) {
+      characters.select(this.baseline[0].id);
+    }
   }
 
   restoreSeating(record, seating) {
     const point = this.crowd.seating.points.find((entry) => entry.id === seating.pointId);
-    if (!point) return;
+    const area = this.crowd.seating.areas.find((entry) => entry.id === seating.areaId);
+    if (!point || !area?.enabled || (point.occupiedBy && point.occupiedBy !== record.id)) {
+      record.seating = {
+        pointId: String(seating.pointId || ''),
+        areaId: String(seating.areaId || ''),
+        approach: Array.isArray(seating.approach) ? [...seating.approach] : null,
+        status: seating.status === 'seated' ? 'seated' : 'approaching'
+      };
+      this.crowd.seating.invalidateSeat(record, 'Kursi baseline tidak tersedia saat replay.');
+      return;
+    }
+    delete record.seatingRecovery;
     point.occupiedBy = record.id;
     this.crowd.seating.assignments.set(record.id, point.id);
     record.seating = { ...seating, approach: seating.approach ? [...seating.approach] : null };
@@ -179,7 +220,10 @@ export class TimelineManager {
     const reset = await this.seek(0);
     if (!reset) return false;
     this.status = 'idle';
+    this.baseline = null;
+    this.baselineSelectedId = null;
     this.crowd.setPaused(false);
+    this.crowd.cameraStudio?.cues?.evaluate?.();
     this.onChange?.('timeline-reset');
     return true;
   }
@@ -202,7 +246,7 @@ export class TimelineManager {
     this.onChange?.('timeline-seek-start');
     this.onProgress?.({ active: true, progress: 0, target: destination });
 
-    let steps = 0;
+    let sliceStart = performance.now();
     while (this.time < destination - 0.0001) {
       if (token !== this.replayToken) {
         this.replaying = false;
@@ -211,26 +255,27 @@ export class TimelineManager {
         return false;
       }
       const delta = Math.min(REPLAY_STEP, destination - this.time);
-      this.step(delta, { fast: true });
-      steps += 1;
-      if (steps % 250 === 0) {
+      this.step(delta, { fast: false });
+      if (performance.now() - sliceStart >= 16) {
         this.onProgress?.({ active: true, progress: this.time / Math.max(destination, 0.001), target: destination });
         await new Promise((resolve) => window.setTimeout(resolve, 0));
+        sliceStart = performance.now();
       }
     }
     this.replaying = false;
     this.needsReplay = false;
-    this.time = destination;
+    this.time = Math.round(destination * 1e6) / 1e6;
     this.status = resume ? 'running' : 'paused';
     this.crowd.setPaused(!resume);
     this.crowd.density.refresh();
+    this.crowd.cameraStudio?.cues?.evaluate?.();
     this.onProgress?.({ active: false, progress: 1, target: destination });
     this.onChange?.(resume ? 'timeline-seek-resume' : 'timeline-seek');
     return true;
   }
 
   step(delta, { fast = false } = {}) {
-    this.time = Math.min(this.duration, this.time + delta);
+    this.time = Math.min(this.duration, Math.round((this.time + delta) * 1e6) / 1e6);
     this.crowd.schedule.updateExecution(this.time);
     this.crowd.eventFlow.update(delta);
     this.crowd.characters.update(delta, { fast });

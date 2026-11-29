@@ -266,9 +266,9 @@ function startApplication() {
       sceneManager.frameObjects([modelRoot]);
       toolbar.setProjectName(projectName);
       toolbar.setHasModels(true);
-      cameraStudio.setProject(projectName, getProjectSignature());
       walkthroughManager.sceneChanged();
       crowdSimulation.sceneChanged();
+      cameraStudio.setProject(projectName, getProjectSignature());
 
       const metadata = result.metadata;
       toolbar.toast(

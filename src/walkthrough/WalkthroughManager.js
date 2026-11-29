@@ -126,7 +126,7 @@ export class WalkthroughManager {
         this.controller,
         this.physics,
         {
-          onInteract: (object, description, record) => {
+          onInteract: (object, description, _distance, record) => {
             this.hud.toast(`${record?.name || object.name || object.type}: ${description}`, 9000);
           }
         }
@@ -164,7 +164,8 @@ export class WalkthroughManager {
 
     this.walkthroughState = {
       paused: crowd?.paused ?? false,
-      heatmapSuspended: crowd?.density?.heatmap?.suspended ?? false
+      heatmapSuspended: crowd?.density?.heatmap?.suspended ?? false,
+      crowdActive: Boolean(crowd?.active)
     };
     crowd?.setActive(false);
     crowd?.setHeatmapSuspended(true);
@@ -214,8 +215,10 @@ export class WalkthroughManager {
       this.controller?.deactivate();
       this.hud.setActive(false);
       this.mobile.setActive(false);
+      const wasCrowdActive = Boolean(this.walkthroughState?.crowdActive);
       this.restoreWalkthroughState();
       this.restoreEditorState();
+      if (wasCrowdActive) this.sceneManager.crowdSimulation?.setActive(true);
       this.cameraStudio?.resumeAfterWalkthrough();
       this.notify('Walkthrough tidak dapat dimulai', error.message || 'Scene belum memiliki lantai yang aman.', 'error', 0);
       return false;
@@ -231,8 +234,10 @@ export class WalkthroughManager {
     this.mobile.setActive(false);
     this.controller.deactivate();
     this.interactionManager.clear();
+    const wasCrowdActive = Boolean(this.walkthroughState?.crowdActive);
     this.restoreWalkthroughState();
     this.restoreEditorState();
+    if (wasCrowdActive) this.sceneManager.crowdSimulation?.setActive(true);
     this.cameraStudio?.resumeAfterWalkthrough();
     this.toolbar.setWalkthroughState(false);
     this.toolbar.setStatus('Kembali ke editor · kamera dan seleksi dipulihkan', 'ready');
@@ -275,7 +280,11 @@ export class WalkthroughManager {
       this.lastLocationId = locationId;
       this.syncLocations();
     }
-    const target = this.interactionManager.target;
+    let target = this.interactionManager.target;
+    if (target && !this.interactionManager.isTargetValid(target)) {
+      this.interactionManager.clear();
+      target = null;
+    }
     this.hud.update({
       locationName: nearby?.name || 'Di dalam ruangan',
       speed: this.physics.speedMps,

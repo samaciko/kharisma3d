@@ -58,13 +58,50 @@ export class NavigationManager {
   }
 
   removeWaypoint(id) {
+    const existing = this.waypoints.records.get(id);
+    const removedPosition = existing?.position.clone() || null;
+    const removedName = existing?.name || id;
     const result = this.waypoints.remove(id);
-    if (result) {
-      this.sceneManager.crowdSimulation?.eventFlow?.handleWaypointRemoved(id);
-      this.version += 1;
-      this.invalidatePaths();
+    if (!result) return false;
+
+    this.sceneManager.crowdSimulation?.eventFlow?.handleWaypointRemoved(id);
+    this.sceneManager.crowdSimulation?.schedule?.handleWaypointRemoved?.(id);
+    this.version += 1;
+
+    const records = this.sceneManager.crowdSimulation?.characters?.list || [];
+    for (const record of records) {
+      const isDirectTarget = record.targetWaypointId === id
+        || (removedPosition && record.behavior !== 'idle' && record.destination.distanceToSquared(removedPosition) <= 0.04);
+      const usesIntermediate = Array.isArray(record.routeWaypointIds) && record.routeWaypointIds.includes(id);
+
+      if (isDirectTarget) {
+        record.agent.invalidateRoute(`Waypoint tujuan "${removedName}" telah dihapus.`);
+      } else if (usesIntermediate) {
+        record.routeWaypointIds = record.routeWaypointIds.filter((entry) => entry !== id);
+        if (record.behavior !== 'idle') {
+          record.agent.clearPath('replanning');
+          const routed = this.planForRecord(record);
+          if (!routed) {
+            record.agent.invalidateRoute(`Waypoint penghubung "${removedName}" dihapus dan jalur alternatif tidak tersedia.`);
+          }
+        } else {
+          record.navigation = {
+            status: 'route_invalid',
+            reason: `Waypoint "${removedName}" pada rute telah dihapus.`,
+            version: this.pathfinder.version,
+            points: 0
+          };
+          record.agent.setState('route_invalid');
+        }
+      } else if (record.behavior !== 'idle') {
+        const routed = this.planForRecord(record);
+        if (!routed && record.navigationMode === 'manual') {
+          record.agent.invalidateRoute(`Waypoint "${removedName}" dihapus dan rute tidak terhubung.`);
+        }
+      }
     }
-    return result;
+    this.notifyChange();
+    return true;
   }
 
   updateWaypoint(id, updates = {}) {
@@ -98,6 +135,11 @@ export class NavigationManager {
     const nextVersion = this.pathfinder.version || this.version;
     const ok = Boolean(result?.ok && result.points?.length);
     const previousStatus = record.navigation?.status;
+    if (ok && Array.isArray(result.waypointIds)) {
+      record.routeWaypointIds = [...result.waypointIds];
+    } else if (!ok) {
+      record.routeWaypointIds = [];
+    }
     record.agent.setPath(ok ? result.points : [], ok ? nextVersion : this.pathfinder.version);
     record.navigation = ok ? { status: 'routed', reason: '', version: nextVersion, points: result.points.length } : {
       status: 'failed',
@@ -112,6 +154,11 @@ export class NavigationManager {
 
   planForRecord(record) {
     if (!record) return false;
+    if (![record.root.position.x, record.root.position.y, record.root.position.z, record.destination.x, record.destination.y, record.destination.z].every(Number.isFinite)) {
+      record.agent.invalidateRoute('Koordinat asal atau tujuan tidak valid.');
+      this.notifyChange();
+      return false;
+    }
     const mode = record.navigationMode || this.defaultMode;
     if (mode === 'direct') {
       record.agent.clearPath('direct');

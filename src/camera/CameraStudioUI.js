@@ -201,6 +201,12 @@ export class CameraStudioUI {
       scroll.appendChild(section);
       return;
     }
+    if (record.followStatus?.available === false) {
+      const warning = document.createElement('p');
+      warning.className = 'crowd-ui-warning camera-follow-warning';
+      warning.textContent = record.followStatus.reason || 'Target crowd tidak tersedia.';
+      section.appendChild(warning);
+    }
     const targets = this.cameraManager.getCrowdTargets();
     if (!targets.length) {
       const empty = document.createElement('p');
@@ -210,10 +216,23 @@ export class CameraStudioUI {
     } else {
       const selectedTarget = targets.find((target) => target.key === record.config.followCharacterKey)
         || targets.find((target) => target.id === record.config.followCharacterId);
-      section.appendChild(this.selectField('Karakter target', targets.map((target) => ({
-        id: target.key,
-        name: `${target.name} · ${target.role} · ${target.state}`
-      })), selectedTarget?.key || '', (value) => {
+      const options = [
+        { id: '', name: '— Pilih karakter target —' },
+        ...targets.map((target) => ({
+          id: target.key,
+          name: `${target.name} · ${target.role} · ${target.state}`
+        }))
+      ];
+      section.appendChild(this.selectField('Karakter target', options, selectedTarget?.key || '', (value) => {
+        if (!value) {
+          this.cameraManager.updateConfig(record.id, {
+            followTarget: false,
+            followCharacterId: '',
+            followCharacterKey: '',
+            targetMode: 'none'
+          }, 'Follow target dibersihkan');
+          return;
+        }
         const target = targets.find((entry) => entry.key === value);
         if (!target) return;
         this.cameraManager.updateConfig(record.id, {

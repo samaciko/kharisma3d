@@ -281,7 +281,9 @@ export class CrowdUI {
       navigationActions.appendChild(this.button('Pilih tujuan di scene', 'secondary-button camera-ui-button', () => manager.setWaypointPlacement('destination')));
       navigationSection.appendChild(navigationActions);
       const routeHint = document.createElement('p');
-      routeHint.className = 'crowd-ui-hint';
+      routeHint.className = (selected.navigation?.status === 'route_invalid' || selected.agent.state === 'route_invalid')
+        ? 'crowd-ui-warning'
+        : 'crowd-ui-hint';
       routeHint.textContent = selected.navigation?.reason || `${selected.navigation?.points || 0} titik rute aktif · ${selected.agent.pathIndex} / ${Math.max(0, selected.agent.path.length - 1)} waypoint perjalanan.`;
       navigationSection.appendChild(routeHint);
       properties.appendChild(navigationSection);
@@ -606,6 +608,11 @@ export class CrowdUI {
       seatingState.className = selectedCharacter.seating.fallback ? 'crowd-ui-warning' : 'crowd-ui-hint';
       seatingState.textContent = `${selectedCharacter.name}: ${selectedCharacter.seating.status}${selectedCharacter.seating.fallback ? ` · ${selectedCharacter.seating.fallback}` : ''}`;
       section.appendChild(seatingState);
+    } else if (selectedCharacter?.seatingRecovery) {
+      const recoveryState = document.createElement('p');
+      recoveryState.className = 'crowd-ui-warning';
+      recoveryState.textContent = `${selectedCharacter.name}: ${selectedCharacter.seatingRecovery.status} · ${selectedCharacter.seatingRecovery.reason}`;
+      section.appendChild(recoveryState);
     }
     scroll.appendChild(section);
   }

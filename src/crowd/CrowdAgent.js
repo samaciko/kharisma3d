@@ -44,7 +44,7 @@ export class CrowdAgent {
     this.onStateChange?.(this.record, state);
   }
 
-  setDestination(position, behavior = 'go-to-destination') {
+  setDestination(position, behavior = 'go-to-destination', options = {}) {
     if (Array.isArray(position)) {
       if (position.length < 3 || !position.slice(0, 3).every((value) => Number.isFinite(Number(value)))) return false;
       this.destination.fromArray(position);
@@ -54,6 +54,11 @@ export class CrowdAgent {
     if (this.record.destination?.isVector3) this.record.destination.copy(this.destination);
     else this.record.destination = this.destination.clone();
     this.record.behavior = behavior;
+    if (behavior !== 'idle') delete this.record.seatingRecovery;
+    this.record.targetWaypointId = behavior === 'idle' ? '' : String(options.waypointId || '');
+    this.record.routeWaypointIds = behavior === 'idle'
+      ? []
+      : (Array.isArray(options.routeWaypointIds) ? [...options.routeWaypointIds] : []);
     this.setState(behavior === 'idle' ? 'idle' : 'walking');
     this.blocked = false;
     this.blockedElapsed = 0;
@@ -74,8 +79,37 @@ export class CrowdAgent {
     this.onBlocked?.(this.record);
   }
 
+  invalidateRoute(reason = 'Rute atau waypoint tidak tersedia.') {
+    this.blocked = false;
+    this.blockedElapsed = 0;
+    this.velocity.set(0, 0, 0);
+    this.record.behavior = 'idle';
+    if ([this.record.root.position.x, this.record.root.position.y, this.record.root.position.z].every(Number.isFinite)) {
+      this.destination.copy(this.record.root.position);
+      if (this.record.destination?.isVector3) this.record.destination.copy(this.record.root.position);
+      else this.record.destination = this.record.root.position.clone();
+    }
+    this.record.targetWaypointId = '';
+    this.record.routeWaypointIds = [];
+    this.clearPath('invalid');
+    this.record.navigation = {
+      status: 'route_invalid',
+      reason,
+      version: this.record.navigation?.version || 0,
+      points: 0
+    };
+    this.setState('route_invalid');
+    this.record.animator.play('idle');
+    this.sceneManager.crowdSimulation?.navigation?.updatePathVisual(this.record.id, []);
+  }
+
   setBehavior(behavior) {
     this.record.behavior = behavior;
+    if (behavior !== 'idle') delete this.record.seatingRecovery;
+    else {
+      this.record.targetWaypointId = '';
+      this.record.routeWaypointIds = [];
+    }
     this.setState(behavior === 'idle' ? 'idle' : 'walking');
     this.blocked = false;
     this.blockedElapsed = 0;
@@ -92,7 +126,14 @@ export class CrowdAgent {
     this.pathVersion = version;
     this.pathIndex = this.path.length > 1 && this.path[0].distanceTo(this.record.root.position) <= 0.12 ? 1 : 0;
     this.pathState = this.path.length ? 'following' : 'failed';
-    if (this.path.length && this.pathIndex >= this.path.length) this.pathIndex = this.path.length - 1;
+    if (this.path.length) {
+      this.blocked = false;
+      this.blockedElapsed = 0;
+      if (this.record.behavior !== 'idle' && ['blocked', 'route_invalid'].includes(this.state)) {
+        this.setState(this.record.behavior === 'run-to-destination' ? 'running' : 'walking');
+      }
+      if (this.pathIndex >= this.path.length) this.pathIndex = this.path.length - 1;
+    }
     this.onPathChange?.(this.record, this.pathState);
   }
 
@@ -122,7 +163,7 @@ export class CrowdAgent {
     }
     if (this.record.behavior === 'idle') {
       this.velocity.set(0, 0, 0);
-      if (this.state !== 'idle' && this.state !== 'arrived' && this.state !== 'seated') {
+      if (this.state !== 'idle' && this.state !== 'arrived' && this.state !== 'seated' && this.state !== 'route_invalid') {
         this.setState('idle');
         this.record.animator.play('idle');
       }
@@ -159,6 +200,8 @@ export class CrowdAgent {
       this.record.behavior = 'idle';
       const arrivalVersion = this.pathVersion;
       this.clearPath('arrived');
+      this.record.targetWaypointId = '';
+      this.record.routeWaypointIds = [];
       this.record.navigation = { status: 'arrived', reason: '', version: arrivalVersion, points: 0 };
       this.setState('arrived');
       this.record.animator.play('idle');

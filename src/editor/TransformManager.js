@@ -72,7 +72,15 @@ export class TransformManager {
 
     this.controls.detach();
     this.proxy.visible = false;
-    const selected = this.selectionManager.selectedObjects;
+    const isInScene = (object) => {
+      let current = object;
+      while (current) {
+        if (current === this.sceneManager.scene) return true;
+        current = current.parent;
+      }
+      return false;
+    };
+    const selected = this.selectionManager.selectedObjects.filter(isInScene);
     const cameraSelection = selected.filter((object) => (
       this.sceneManager.cameraStudio?.cameraManager.isCameraObject(object)
     ));

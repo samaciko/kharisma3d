@@ -199,7 +199,9 @@ export class CharacterLoader {
   }
 
   instantiate(asset) {
-    if (!asset) throw new Error('Aset karakter belum dipilih.');
+    if (!asset || !asset.scene || asset.status !== 'ready') {
+      throw new Error('Aset karakter belum tersedia atau perlu relink GLB.');
+    }
     const model = cloneSkeleton(asset.scene);
     model.name = asset.name;
     model.layers.set(0);

@@ -192,8 +192,10 @@ export class CrowdSimulationManager {
       if (count < current.length) {
         for (const record of current.slice(count).reverse()) this.characterManager.remove(record.id);
       } else if (count > current.length) {
-        const selectedAsset = this.characterLoader.get(current.find((record) => record.id === this.characterManager.selectedId)?.assetId)
-          || this.characterLoader.assets[0];
+        const candidateAsset = this.characterLoader.get(current.find((record) => record.id === this.characterManager.selectedId)?.assetId);
+        const selectedAsset = (candidateAsset?.status === 'ready' ? candidateAsset : null)
+          || this.characterLoader.assets.find((asset) => asset.status === 'ready')
+          || null;
         const amount = count - current.length;
         for (let index = 0; index < amount; index += 1) {
           const position = this.nextSpawnPosition(current.length + index);
@@ -612,6 +614,9 @@ export class CrowdSimulationManager {
       this.characterManager.select(
         this.characterManager.records.has(snapshot.selectedCharacterId) ? snapshot.selectedCharacterId : null
       );
+      this.cameraStudio?.cameraManager?.reconcileFollowTargets?.({
+        reason: 'Target crowd tersimpan tidak tersedia saat proyek dibuka.'
+      });
       this.density.refresh();
       this.setPaused(this.timeline.time > 0);
       return true;
